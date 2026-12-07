@@ -4,7 +4,7 @@ import org.globsframework.core.metamodel.GlobType;
 import org.globsframework.core.metamodel.GlobTypeBuilder;
 import org.globsframework.core.metamodel.fields.StringField;
 import org.globsframework.core.metamodel.impl.DefaultGlobTypeBuilder;
-import org.globsframework.json.annottations.IsJsonContent;
+import org.globsframework.json.annotations.IsJsonContent;
 
 public class GraphQlResponse {
     public static final GlobType TYPE;
