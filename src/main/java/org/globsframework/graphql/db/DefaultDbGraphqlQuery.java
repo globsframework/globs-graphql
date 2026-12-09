@@ -62,28 +62,28 @@ public class DefaultDbGraphqlQuery implements DbGraphqlQuery {
                         final Object convertedValue = GQLGlobCallerBuilder.ToStringSerialiser.toObject(field, value);
                         if (wantedOrder.isEmpty() || wantedOrder.get() == Order.asc) {
                             constraint = Constraints.or(
-                                    Constraints.and(Constraints.equalsObject(field, convertedValue),
-                                            Constraints.strictlyGreater(idField, after.get().id())),
-                                    Constraints.and(Constraints.strictlyGreater(field, convertedValue))
+                                    Constraints.and(Constraints.equalUnchecked(field, convertedValue),
+                                            Constraints.greaterThanUnchecked(idField, after.get().id())),
+                                    Constraints.and(Constraints.greaterThanUnchecked(field, convertedValue))
                             );
                         } else {
                             constraint = Constraints.or(
-                                    Constraints.and(Constraints.equalsObject(field, convertedValue),
-                                            Constraints.strictlyLessUnchecked(idField, after.get().id())),
-                                    Constraints.and(Constraints.strictlyLessUnchecked(field, convertedValue)));
+                                    Constraints.and(Constraints.equalUnchecked(field, convertedValue),
+                                            Constraints.lessThanUnchecked(idField, after.get().id())),
+                                    Constraints.and(Constraints.lessThanUnchecked(field, convertedValue)));
                         }
                     } else {
                         if (wantedOrder.isEmpty() || wantedOrder.get() == Order.asc) {
-                            constraint = Constraints.strictlyGreater(idField, after.get().id());
+                            constraint = Constraints.greaterThanUnchecked(idField, after.get().id());
                         } else {
-                            constraint = Constraints.strictlyLessUnchecked(idField, after.get().id());
+                            constraint = Constraints.lessThanUnchecked(idField, after.get().id());
                         }
                     }
                 } else {
                     if (wantedOrder.isEmpty() || wantedOrder.get() == Order.asc) {
-                        constraint = Constraints.strictlyGreater(idField, after.get().id());
+                        constraint = Constraints.greaterThanUnchecked(idField, after.get().id());
                     } else {
-                        constraint = Constraints.strictlyLessUnchecked(idField, after.get().id());
+                        constraint = Constraints.lessThanUnchecked(idField, after.get().id());
                     }
                 }
             }
