@@ -11,6 +11,106 @@ A node of the execution graph holds a **source Glob** (what the loader pushed â€
 query selects from a **GraphQL `GlobType`** (`Human`); mapping is automatic when field names match, explicit
 otherwise (below). Resolvers run **once per level, not once per node**: N+1 is designed out.
 
+```java
+import org.globsframework.graphql.GQLGlobCaller;          // the engine: caller.query(...)
+import org.globsframework.graphql.GQLGlobCallerBuilder;   // registerLoader / registerSimpleField / build
+import org.globsframework.graphql.OnLoad;                 // record OnLoad(Glob parent, OnNewData onNew)
+import org.globsframework.graphql.model.GQLQueryParam;    // annotations: graphql.model (GQLMandatory, GraphqlEnum, GQLPageInfo)
+import org.globsframework.core.metamodel.impl.DefaultGlobModel;   // core: the GlobModel of the parameter types
+import java.util.concurrent.CompletableFuture;            // every loader returns one
+```
+
+These are all the imports a schema with loaders needs; nothing else of globs-graphql is involved.
+
+## A complete program
+
+Teams and their players. The data types `DbTeam` (`id`, `label`) and `DbPlayer` (`id`, `teamId`,
+`fullName`) are what the loaders push; the GraphQL types are separate. `Player` (`name`) is declared like
+`Team`:
+
+```java
+public class Team {
+    public static final GlobType TYPE;
+    public static final StringField name;
+    public static final GlobArrayField<?> players;
+    static {
+        GlobTypeBuilder b = GlobTypeBuilderFactory.create("Team");
+        name = b.declareStringField("name");
+        players = b.declareGlobArrayField("players", () -> Player.TYPE);
+        TYPE = b.build();
+    }
+}
+public class TeamsParam {                     // the arguments of Query.teams: teams(ids: [...])
+    public static final GlobType TYPE;
+    public static final StringArrayField ids;
+    static {
+        GlobTypeBuilder b = GlobTypeBuilderFactory.create("TeamsParam");
+        ids = b.declareStringArrayField("ids");
+        TYPE = b.build();
+    }
+}
+public class Query {
+    public static final GlobType TYPE;
+    public static final GlobArrayField<?> teams;
+    static {
+        GlobTypeBuilder b = GlobTypeBuilderFactory.create("Query");
+        teams = b.declareGlobArrayField("teams", () -> Team.TYPE, GQLQueryParam.create(TeamsParam.TYPE));
+        TYPE = b.build();
+    }
+}
+public class Schema {                         // the root: a "query" field (and "mutation" if any)
+    public static final GlobType TYPE;
+    public static final GlobField<?> query;
+    static {
+        GlobTypeBuilder b = GlobTypeBuilderFactory.create("Schema");
+        query = b.declareGlobField("query", () -> Query.TYPE);
+        TYPE = b.build();
+    }
+}
+
+GQLGlobCallerBuilder<GQLGlobCaller.GQLContext> builder = new GQLGlobCallerBuilder<>();
+builder.registerLoader(Query.teams, (gqlField, callContext, parents) -> {
+    String[] ids = gqlField.field().parameters().orElseThrow().getOrEmpty(TeamsParam.ids);
+    for (OnLoad parent : parents) {
+        for (String id : ids) {
+            Glob team = teamsById.get(id);
+            if (team != null) {
+                parent.onNew().push(team);           // a DbTeam becomes the source of a Team node
+            }
+        }
+    }
+    return CompletableFuture.completedFuture(null);
+});
+builder.registerLoader(Team.players, (gqlField, callContext, parents) -> {
+    // called ONCE for all the teams of the level: parents holds one OnLoad per team
+    Set<String> teamIds = new HashSet<>();
+    for (OnLoad parent : parents) {
+        teamIds.add(parent.parent().get(DbTeam.id));   // parent(): the source Glob of that node (a DbTeam)
+    }
+    Map<String, List<Glob>> byTeam = playerStore.byTeams(teamIds);   // one fetch for the whole level
+    for (OnLoad parent : parents) {
+        for (Glob player : byTeam.getOrDefault(parent.parent().get(DbTeam.id), List.of())) {
+            parent.onNew().push(player);
+        }
+    }
+    return CompletableFuture.completedFuture(null);
+});
+builder.registerSimpleField(Team.name, DbTeam.label);          // GraphQL field <- data field, names differ
+builder.registerSimpleField(Player.name, DbPlayer.fullName);
+GQLGlobCaller<GQLGlobCaller.GQLContext> caller = builder.build(Schema.TYPE, new DefaultGlobModel(TeamsParam.TYPE));
+
+Glob response = caller.query("{ teams(ids: $IDS) { name players { name } } }",
+        Map.of("IDS", "[\"t1\", \"t2\"]"), null).join();
+GSonUtils.encode(response, false);
+// {"teams":[{"name":"Red","players":[{"name":"Ann"}]},{"name":"Blue","players":[{"name":"Bob"},{"name":"Cid"}]}]}
+```
+
+- The loader's arguments are `(GqlField gqlField, C callContext, List<OnLoad> parents)`; it returns a
+  `CompletableFuture<Void>`. An unknown id is simply not pushed.
+- `registerLoader` is keyed on the **GraphQL** field (`Query.teams`, `Team.players`); `registerSimpleField`
+  takes the GraphQL field first, then the data field.
+- Every parameter type (`TeamsParam`) goes in the `DefaultGlobModel` given to `build`.
+
 ## Declare the schema
 
 The root type has a `query` and a `mutation` field; each field that takes arguments carries its parameter

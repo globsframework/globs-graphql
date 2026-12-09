@@ -525,4 +525,154 @@ public class CookbookTest {
                 "hasPreviousPage : Boolean!\n}"));
         assertTrue(sdl, sdl.contains("input HumanInput {\nfirstName : String\nlastName : String\n}"));
     }
+
+    /* ------------------------------------------------------------------ *
+     * "A complete program": teams and their players, nested batch loader. *
+     * ------------------------------------------------------------------ */
+    public static class TeamGraph {
+        public static class DbTeam {                       // data types: what the loaders push
+            public static final GlobType TYPE;
+            public static final StringField id;
+            public static final StringField label;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("DbTeam");
+                id = b.declareStringField("id", KeyField.ZERO);
+                label = b.declareStringField("label");
+                TYPE = b.build();
+            }
+        }
+
+        public static class DbPlayer {
+            public static final GlobType TYPE;
+            public static final StringField id;
+            public static final StringField teamId;
+            public static final StringField fullName;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("DbPlayer");
+                id = b.declareStringField("id", KeyField.ZERO);
+                teamId = b.declareStringField("teamId");
+                fullName = b.declareStringField("fullName");
+                TYPE = b.build();
+            }
+        }
+
+        public static class Player {                       // GraphQL types: what queries select
+            public static final GlobType TYPE;
+            public static final StringField name;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("Player");
+                name = b.declareStringField("name");
+                TYPE = b.build();
+            }
+        }
+
+        public static class Team {
+            public static final GlobType TYPE;
+            public static final StringField name;
+            public static final GlobArrayField<?> players;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("Team");
+                name = b.declareStringField("name");
+                players = b.declareGlobArrayField("players", () -> Player.TYPE);
+                TYPE = b.build();
+            }
+        }
+
+        public static class TeamsParam {                   // the arguments of Query.teams
+            public static final GlobType TYPE;
+            public static final StringArrayField ids;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("TeamsParam");
+                ids = b.declareStringArrayField("ids");
+                TYPE = b.build();
+            }
+        }
+
+        public static class Query {
+            public static final GlobType TYPE;
+            public static final GlobArrayField<?> teams;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("Query");
+                teams = b.declareGlobArrayField("teams", () -> Team.TYPE, GQLQueryParam.create(TeamsParam.TYPE));
+                TYPE = b.build();
+            }
+        }
+
+        public static class Schema {
+            public static final GlobType TYPE;
+            public static final GlobField<?> query;
+            static {
+                GlobTypeBuilder b = GlobTypeBuilderFactory.create("Schema");
+                query = b.declareGlobField("query", () -> Query.TYPE);
+                TYPE = b.build();
+            }
+        }
+
+        public static class PlayerStore {
+            final List<Glob> players;
+            final List<Set<String>> calls = new ArrayList<>();
+            PlayerStore(List<Glob> players) { this.players = players; }
+            Map<String, List<Glob>> byTeams(Set<String> teamIds) {
+                calls.add(teamIds);
+                Map<String, List<Glob>> result = new HashMap<>();
+                for (Glob p : players) {
+                    if (teamIds.contains(p.get(DbPlayer.teamId))) {
+                        result.computeIfAbsent(p.get(DbPlayer.teamId), k -> new ArrayList<>()).add(p);
+                    }
+                }
+                return result;
+            }
+        }
+
+        public static GQLGlobCaller<GQLGlobCaller.GQLContext> caller(Map<String, Glob> teamsById, PlayerStore playerStore) {
+            GQLGlobCallerBuilder<GQLGlobCaller.GQLContext> builder = new GQLGlobCallerBuilder<>();
+            builder.registerLoader(Query.teams, (gqlField, callContext, parents) -> {
+                String[] ids = gqlField.field().parameters().orElseThrow().getOrEmpty(TeamsParam.ids);
+                for (OnLoad parent : parents) {
+                    for (String id : ids) {
+                        Glob team = teamsById.get(id);
+                        if (team != null) {
+                            parent.onNew().push(team);        // a DbTeam becomes the source of a Team node
+                        }
+                    }
+                }
+                return CompletableFuture.completedFuture(null);
+            });
+            builder.registerLoader(Team.players, (gqlField, callContext, parents) -> {
+                Set<String> teamIds = new HashSet<>();
+                for (OnLoad parent : parents) {                // every team of the level, in one call
+                    teamIds.add(parent.parent().get(DbTeam.id));    // parent(): the source Glob (a DbTeam)
+                }
+                Map<String, List<Glob>> byTeam = playerStore.byTeams(teamIds);   // one fetch for the whole level
+                for (OnLoad parent : parents) {
+                    for (Glob player : byTeam.getOrDefault(parent.parent().get(DbTeam.id), List.of())) {
+                        parent.onNew().push(player);
+                    }
+                }
+                return CompletableFuture.completedFuture(null);
+            });
+            builder.registerSimpleField(Team.name, DbTeam.label);        // names differ: map them
+            builder.registerSimpleField(Player.name, DbPlayer.fullName);
+            return builder.build(Schema.TYPE, new DefaultGlobModel(TeamsParam.TYPE));
+        }
+    }
+
+    @Test
+    public void completeProgramWithNestedBatchLoader() {
+        Map<String, Glob> teams = Map.of(
+                "t1", TeamGraph.DbTeam.TYPE.instantiate().set(TeamGraph.DbTeam.id, "t1").set(TeamGraph.DbTeam.label, "Red"),
+                "t2", TeamGraph.DbTeam.TYPE.instantiate().set(TeamGraph.DbTeam.id, "t2").set(TeamGraph.DbTeam.label, "Blue"));
+        List<Glob> players = List.of(
+                TeamGraph.DbPlayer.TYPE.instantiate().set(TeamGraph.DbPlayer.id, "p1").set(TeamGraph.DbPlayer.teamId, "t1").set(TeamGraph.DbPlayer.fullName, "Ann"),
+                TeamGraph.DbPlayer.TYPE.instantiate().set(TeamGraph.DbPlayer.id, "p2").set(TeamGraph.DbPlayer.teamId, "t2").set(TeamGraph.DbPlayer.fullName, "Bob"),
+                TeamGraph.DbPlayer.TYPE.instantiate().set(TeamGraph.DbPlayer.id, "p3").set(TeamGraph.DbPlayer.teamId, "t2").set(TeamGraph.DbPlayer.fullName, "Cid"));
+        TeamGraph.PlayerStore store = new TeamGraph.PlayerStore(players);
+        Glob response = TeamGraph.caller(teams, store)
+                .query("{ teams(ids: $IDS) { name players { name } } }", Map.of("IDS", "[\"t1\", \"t2\", \"nope\"]"), null)
+                .join();
+        assertEquals("{\"teams\":[{\"name\":\"Red\",\"players\":[{\"name\":\"Ann\"}]},"
+                     + "{\"name\":\"Blue\",\"players\":[{\"name\":\"Bob\"},{\"name\":\"Cid\"}]}]}",
+                GSonUtils.encode(response, false));
+        assertEquals(List.of(Set.of("t1", "t2")), store.calls);   // the nested loader ran once, for both teams
+    }
 }

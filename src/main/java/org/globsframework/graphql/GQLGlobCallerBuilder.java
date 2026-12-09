@@ -77,8 +77,8 @@ public class GQLGlobCallerBuilder<C extends GQLGlobCaller.GQLContext> {
         fetchers.put(target, functionalKeyBuilder, gqlGlobFetcher);
     }
 
-    public void registerFKeyExtractor(Field field, GlobType from, GQLKeyExtractor<C> glindaExtractor) {
-        keyExtractors.put(field, from, glindaExtractor);
+    public void registerFKeyExtractor(Field field, GlobType from, GQLKeyExtractor<C> keyExtrator) {
+        keyExtractors.put(field, from, keyExtrator);
     }
 
     public void registerConnection(GlobField<?> globField, GQLGlobConnectionLoad<C> connection, StringField uuid, StringField paramForOrderBy) {
